@@ -196,10 +196,13 @@ const Host = struct {
     }
 };
 
+pub const warm_quiet_ns: u64 = 150 * std.time.ns_per_ms;
+
 pub const cache_rules: api.prompt_cache.Rules = .{
     .chunk = 2048,
     .min_prompt = 0,
-    .warm = .on,
+    .warm = .waits,
+    .allow_decoded_reply = false,
     .repeat_min = 1,
     .fork = true,
     .message_starts = 4,
@@ -214,6 +217,10 @@ pub const snapshots_vtable: api.prompt_cache.Snapshots.VTable = .{
     .charged = Host.snapCharge,
     .compressed_ram = true,
 };
+
+pub fn warmQuietFor(cache_bytes: u64) u64 {
+    return if (cache_bytes > 0 and cache_rules.warm != .off) warm_quiet_ns else 0;
+}
 
 fn defaultContext(max_pos: u32) u32 {
     var ram: u64 = 0;
@@ -447,6 +454,7 @@ fn inner(a: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
         h.cache = api.prompt_cache.Store.init(gpa, .{ .ptr = h, .vtable = &snapshots_vtable }, cache_rules, cache);
         if (o.keep) |n| h.cache.?.most = @intCast(n);
         h.host.?.cache = &h.cache.?;
+        h.host.?.warm_quiet = warmQuietFor(cache);
         h.host.?.info_.prompt_cache_capacity = .{
             .budget_bytes = cache,
             .minimum_state_bytes = Host.snapBytes(h, 1),
@@ -569,10 +577,14 @@ test "muse_glimmer_metal checkMemoryFit rejects buffers over maxBufferLength and
     try std.testing.expectError(error.MuseGlimmerMemoryLimit, checkMemoryFit(c_exl3, 20 * GiB, 1, 32768, 4 * GiB, 21 * GiB, &problem));
 }
 
-test "muse_glimmer_metal cache wiring enables fork, message starts, edit cache and compressed RAM charging" {
+test "muse_glimmer_metal cache wiring enables fork, compressed RAM, and quiet warm passes" {
     try std.testing.expect(cache_rules.fork);
     try std.testing.expectEqual(@as(u8, 4), cache_rules.message_starts);
     try std.testing.expectEqual(@as(?bool, true), cache_rules.edit_cache);
+    try std.testing.expectEqual(.waits, cache_rules.warm);
+    try std.testing.expect(!cache_rules.allow_decoded_reply);
     try std.testing.expect(snapshots_vtable.compressed_ram);
     try std.testing.expect(snapshots_vtable.charged != null);
+    try std.testing.expectEqual(@as(u64, 0), warmQuietFor(0));
+    try std.testing.expectEqual(@as(u64, 150 * std.time.ns_per_ms), warmQuietFor(2 * GiB));
 }
